@@ -1,0 +1,58 @@
+# Environment & secrets
+.env
+*.env
+*.env.local
+*.env.*.local
+
+# Credentials
+credentials.json
+*.pem
+*.key
+
+# Go binaries
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary
+*.test
+
+# Output of go coverage
+*.out
+
+# Dependency directories
+vendor/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+*.egg
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Benchmark results (generated)
+benchmark_results*.json
+
+# Temporary
+tmp/
+temp/
