@@ -97,8 +97,22 @@ Core idea: when AI agents talk to each other, they don't need pleasantries, repe
 │   └── iacp_v0.2_spec.md    # Protocol specification
 ├── benchmarks/
 │   └── benchmark.py         # Reproducible benchmark suite
+├── examples/
+│   └── gtm_sales_swarm.py   # Multi-agent GTM sales workflow demo using IACP
 ├── Makefile
 └── Dockerfile
+```
+
+## Running the GTM Swarm Demo
+
+You can run the GTM Sales Swarm demo to see how IACP optimizes token usage across multi-agent pipelines:
+
+```bash
+# Optional: start the IACP gateway first in one terminal
+go run main.go --port 8080
+
+# Run the demo in another terminal
+python examples/gtm_sales_swarm.py
 ```
 
 ## Building
