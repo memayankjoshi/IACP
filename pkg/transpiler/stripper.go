@@ -5,11 +5,14 @@ import (
 	"strings"
 )
 
+var (
+	thinkRe    = regexp.MustCompile(`(?s)<think>.*?</think>\s*`)
+	collapseRe = regexp.MustCompile(`\n{3,}`)
+)
+
 // StripThinkBlocks removes all <think>...</think> blocks from the given text.
 func StripThinkBlocks(text string) string {
-	re := regexp.MustCompile(`(?s)<think>.*?</think>\s*`)
-	result := strings.TrimSpace(re.ReplaceAllString(text, ""))
-	collapseRe := regexp.MustCompile(`\n{3,}`)
+	result := strings.TrimSpace(thinkRe.ReplaceAllString(text, ""))
 	result = collapseRe.ReplaceAllString(result, "\n\n")
 	return result
 }

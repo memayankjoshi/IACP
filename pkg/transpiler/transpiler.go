@@ -30,7 +30,7 @@ func TranspileJSONToIACP(jsonMessage string) (string, error) {
 
 	notes := getStringField(data, "notes", getStringField(data, "reasoning", ""))
 	if notes != "" && len(notes) > 500 {
-		notes = notes[:500] + "..."
+		notes = strings.ToValidUTF8(notes[:500], "") + "..."
 	}
 	if len(notes) > 0 {
 		sb.WriteString(fmt.Sprintf("notes: %s\n", strings.ReplaceAll(notes, "\n", " ")))

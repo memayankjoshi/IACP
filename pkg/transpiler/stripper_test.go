@@ -3,6 +3,7 @@ package transpiler
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestStripThinkBlocks(t *testing.T) {
@@ -136,5 +137,13 @@ func TestShouldTranspile(t *testing.T) {
 
 	if ShouldTranspile("plain text message", 4) {
 		t.Error("Should NOT transpile non-JSON")
+	}
+}
+
+func TestTranspileNotesTruncationUTF8(t *testing.T) {
+	notes := strings.Repeat("é", 400) // 800 bytes; byte 500 falls mid-rune
+	out, _ := TranspileJSONToIACP(`{"status":"ok","notes":"` + notes + `"}`)
+	if !utf8.ValidString(out) {
+		t.Errorf("output is not valid UTF-8: %q", out)
 	}
 }

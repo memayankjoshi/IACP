@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"bytes"
+	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,12 +13,40 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iacp/gateway/pkg/transpiler"
+	"github.com/memayankjoshi/IACP/pkg/transpiler"
 )
+
+const (
+	maxBodyBytes  = 10 << 20 // 10 MiB
+	maxRetryAfter = 30 * time.Second
+)
+
+// authorized reports whether the request carries the configured bearer token (always true if none is set).
+func (h *GatewayHandler) authorized(r *http.Request) bool {
+	if h.cfg.AuthToken == "" {
+		return true
+	}
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") &&
+		subtle.ConstantTimeCompare([]byte(got), []byte(h.cfg.AuthToken)) == 1
+}
+
+// sleepCtx waits for d or until ctx is done; returns false if ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
 
 // Config holds all gateway configuration.
 type Config struct {
 	Port            string
+	AuthToken       string // if set, require "Authorization: Bearer <token>" (except /health)
 	UpstreamBaseURL string
 	UpstreamAPIKey  string
 	UpstreamModel   string
@@ -50,6 +81,14 @@ func (h *GatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.authorized(r) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+
 	if r.URL.Path == "/v1/stats" {
 		h.handleStats(w, r)
 		return
@@ -62,6 +101,11 @@ func (h *GatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, `{"error":"request body too large"}`, http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, `{"error":"failed to read body"}`, http.StatusBadRequest)
 		return
 	}
@@ -107,24 +151,33 @@ func (h *GatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // optimizeRequest runs the Context Optimizer Engine on the request body.
+// Only "messages" is rewritten; all other top-level and per-message fields are preserved verbatim.
 func (h *GatewayHandler) optimizeRequest(bodyBytes []byte) ([]byte, bool, bool) {
 	if h.cfg.StrictSchema {
 		return bodyBytes, false, false
 	}
 
-	var req OpenAIRequest
+	var req map[string]json.RawMessage
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+		return bodyBytes, false, false
+	}
+	var messages []map[string]json.RawMessage
+	if err := json.Unmarshal(req["messages"], &messages); err != nil {
 		return bodyBytes, false, false
 	}
 
 	transpiled := false
 	strippedThinks := false
 
-	msgTexts := make([]string, len(req.Messages))
-	for i, m := range req.Messages {
-		if content, ok := m["content"].(string); ok {
-			msgTexts[i] = content
+	// Non-string content (arrays, null) yields "" and is never written back.
+	msgTexts := make([]string, len(messages))
+	isText := make([]bool, len(messages))
+	roles := make([]string, len(messages))
+	for i, m := range messages {
+		if c := m["content"]; len(c) > 0 && c[0] == '"' && json.Unmarshal(c, &msgTexts[i]) == nil {
+			isText[i] = true
 		}
+		json.Unmarshal(m["role"], &roles[i])
 	}
 
 	if len(msgTexts) > 0 {
@@ -156,33 +209,35 @@ func (h *GatewayHandler) optimizeRequest(bodyBytes []byte) ([]byte, bool, bool) 
 		}
 	}
 
+	// Filler is only stripped from historical assistant messages.
 	for i, msg := range msgTexts {
-		msgTexts[i] = transpiler.StripFiller(msg)
-	}
-
-	for i, m := range req.Messages {
-		if i < len(msgTexts) {
-			m["content"] = msgTexts[i]
+		if i < len(msgTexts)-1 && roles[i] == "assistant" {
+			msgTexts[i] = transpiler.StripFiller(msg)
 		}
 	}
 
+	for i, m := range messages {
+		if !isText[i] {
+			continue
+		}
+		raw, err := json.Marshal(msgTexts[i])
+		if err != nil {
+			return bodyBytes, false, false
+		}
+		m["content"] = raw
+	}
+
+	rawMsgs, err := json.Marshal(messages)
+	if err != nil {
+		return bodyBytes, false, false
+	}
+	req["messages"] = rawMsgs
 	optimizedBody, err := json.Marshal(req)
 	if err != nil {
 		return bodyBytes, false, false
 	}
 
 	return optimizedBody, transpiled, strippedThinks
-}
-
-// OpenAIRequest represents an OpenAI-compatible chat completion request.
-type OpenAIRequest struct {
-	Messages       []map[string]interface{} `json:"messages"`
-	Model          string                   `json:"model,omitempty"`
-	Temperature    float64                  `json:"temperature,omitempty"`
-	MaxTokens      int                      `json:"max_tokens,omitempty"`
-	Stream         bool                     `json:"stream,omitempty"`
-	SystemMessage  string                   `json:"system_message,omitempty"`
-	ResponseFormat interface{}              `json:"response_format,omitempty"`
 }
 
 func (h *GatewayHandler) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -239,6 +294,9 @@ func (h *GatewayHandler) handleProxy(w http.ResponseWriter, r *http.Request, bod
 			}
 		}
 
+		if h.cfg.AuthToken != "" {
+			req.Header.Del("Authorization") // never forward the gateway token upstream
+		}
 		if h.cfg.UpstreamAPIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+h.cfg.UpstreamAPIKey)
 		}
@@ -265,8 +323,13 @@ func (h *GatewayHandler) handleProxy(w http.ResponseWriter, r *http.Request, bod
 					wait = d
 				}
 			}
+			if wait > maxRetryAfter {
+				wait = maxRetryAfter
+			}
 			log.Printf("[IACP] Rate limited (429). Waiting %v before retry %d", wait, attempt+1)
-			time.Sleep(wait)
+			if !sleepCtx(r.Context(), wait) {
+				return
+			}
 			continue
 		}
 
@@ -288,8 +351,7 @@ func (h *GatewayHandler) handleProxy(w http.ResponseWriter, r *http.Request, bod
 		}
 		w.WriteHeader(resp.StatusCode)
 
-		_, copyErr := io.Copy(w, resp.Body)
-		if copyErr != nil && isClientDisconnect(copyErr) {
+		if copyErr := copyFlush(w, resp.Body); copyErr != nil && isClientDisconnect(copyErr) {
 			log.Printf("[IACP] Client disconnected during response streaming")
 		}
 		return
@@ -297,6 +359,29 @@ func (h *GatewayHandler) handleProxy(w http.ResponseWriter, r *http.Request, bod
 
 	log.Printf("[IACP] All %d retries exhausted. Last error: %v", maxRetries+1, lastErr)
 	http.Error(w, fmt.Sprintf(`{"error":"upstream unavailable after %d retries"}`, maxRetries+1), http.StatusBadGateway)
+}
+
+// copyFlush copies src to w, flushing after every write so SSE events reach the client immediately.
+func copyFlush(w http.ResponseWriter, src io.Reader) error {
+	fl, _ := w.(http.Flusher)
+	buf := make([]byte, 4096)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func isClientDisconnect(err error) bool {

@@ -1,8 +1,7 @@
 FROM golang:1.23-alpine AS builder
 
 WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
+COPY go.mod ./
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /iacp-gateway .
@@ -17,6 +16,7 @@ EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
 
+ENV IACP_HOST=0.0.0.0
 ENV IACP_PORT=8080
 ENV IACP_UPSTREAM_URL=https://api.groq.com/openai/v1
 ENV IACP_UPSTREAM_MODEL=llama-3.1-8b-instant

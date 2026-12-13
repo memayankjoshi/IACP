@@ -1,16 +1,21 @@
 package main
 
 import (
+	"flag"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
-	"github.com/iacp/gateway/pkg/proxy"
+	"github.com/memayankjoshi/IACP/pkg/proxy"
 )
 
 func main() {
-	port := getEnv("IACP_PORT", "8080")
+	port := flag.String("port", getEnv("IACP_PORT", "8080"), "port to listen on (env IACP_PORT)")
+	host := flag.String("host", getEnv("IACP_HOST", "127.0.0.1"), "host/interface to bind (env IACP_HOST)")
+	flag.Parse()
 	upstreamURL := getEnv("IACP_UPSTREAM_URL", "https://api.groq.com/openai/v1")
 	upstreamKey := getEnv("IACP_UPSTREAM_KEY", "")
 	upstreamModel := getEnv("IACP_UPSTREAM_MODEL", "llama-3.1-8b-instant")
@@ -23,7 +28,8 @@ func main() {
 	}
 
 	cfg := proxy.Config{
-		Port:            port,
+		Port:            *port,
+		AuthToken:       os.Getenv("IACP_AUTH_TOKEN"),
 		UpstreamBaseURL: upstreamURL,
 		UpstreamAPIKey:  upstreamKey,
 		UpstreamModel:   upstreamModel,
@@ -38,13 +44,14 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/", handler)
 
-	addr := ":" + cfg.Port
+	addr := net.JoinHostPort(*host, cfg.Port)
 
 	log.Println("============================================")
 	log.Println("  IACP Gateway v0.2.0 (Go)")
 	log.Println("============================================")
 	log.Printf("  Listening on:    %s", addr)
 	log.Printf("  Upstream URL:    %s", cfg.UpstreamBaseURL)
+	log.Printf("  Inbound auth:    %v", cfg.AuthToken != "")
 	log.Printf("  Model:           %s", cfg.UpstreamModel)
 	log.Printf("  Transpile:       %v", cfg.EnableTranspile)
 	log.Printf("  Strict Schema:   %v", cfg.StrictSchema)
@@ -58,7 +65,8 @@ func main() {
 	log.Println("============================================")
 	log.Printf("Starting IACP Gateway on %s...", addr)
 
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
 	}
 }
